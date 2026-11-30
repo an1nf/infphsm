@@ -4100,4 +4100,1073 @@ theorem valid2_decides (f : Nat → Nat)
 example : opB 3 [] (enc2 (.all 0 (.imp (.pvar 0) (.pvar 0)))) = true := rfl
 example : opB 3 [] (enc2 (.all 0 (.pvar 0))) = false := rfl
 
+/-! ## P1: contenido y veracidad -/
+
+-- veracidad ante mensajes que son fórmulas
+abbrev VerFm (B C : List F) : Prop :=
+  ∀ (Γ : List Fm) (a : Nat), Der (Γ.map enc ++ B) (.atm a) → Der (Γ.map enc ++ C) (.atm a)
+
+-- γ₁ → … → γₙ → a
+def impL : List Fm → Nat → Fm
+  | [], a => .atom a
+  | γ :: Γ, a => .imp γ (impL Γ a)
+
+theorem impL_of (a : Nat) : ∀ (Γ : List Fm) (P : List F),
+    Der (Γ.map enc ++ P) (.atm a) → Der P (enc (impL Γ a))
+  | [], _, h => h
+  | γ :: Γ, P, h => by
+    show Der P (.imp (enc γ) (enc (impL Γ a)))
+    apply Der.aug
+    apply impL_of a Γ (enc γ :: P)
+    refine Der.mono h (fun x hx => ?_)
+    cases List.mem_append.mp hx with
+    | inl h1 =>
+      have h1' : x ∈ enc γ :: Γ.map enc := h1
+      cases List.mem_cons.mp h1' with
+      | inl e => exact List.mem_append.mpr (Or.inr (List.mem_cons.mpr (Or.inl e)))
+      | inr h2 => exact List.mem_append.mpr (Or.inl h2)
+    | inr h1 => exact List.mem_append.mpr (Or.inr (List.mem_cons.mpr (Or.inr h1)))
+
+theorem impL_to (a : Nat) : ∀ (Γ : List Fm) (P : List F),
+    Der P (enc (impL Γ a)) → Der (Γ.map enc ++ P) (.atm a)
+  | [], _, h => h
+  | γ :: Γ, P, h => by
+    have h1 := impL_to a Γ (enc γ :: P) (Der.inv_imp (D := enc γ) (G := enc (impL Γ a)) h)
+    refine Der.mono h1 (fun x hx => ?_)
+    show x ∈ (enc γ :: Γ.map enc) ++ P
+    cases List.mem_append.mp hx with
+    | inl h2 => exact List.mem_append.mpr (Or.inl (List.mem_cons.mpr (Or.inr h2)))
+    | inr h2 =>
+      cases List.mem_cons.mp h2 with
+      | inl e => exact List.mem_append.mpr (Or.inl (List.mem_cons.mpr (Or.inl e)))
+      | inr h3 => exact List.mem_append.mpr (Or.inr h3)
+
+-- de mensajes atómicos a toda fórmula
+theorem verFm_lift {B C : List F} (hV : VerFm B C) :
+    ∀ (φ : Fm) (Γ : List Fm), Der (Γ.map enc ++ B) (enc φ) → Der (Γ.map enc ++ C) (enc φ)
+  | .atom a, Γ, h => hV Γ a h
+  | .bot, Γ, h => by
+    have hA := fresh_exists (Γ.map enc ++ C) (enc .bot)
+    generalize bndL (Γ.map enc ++ C) + (enc .bot).bnd = A at hA
+    refine Der.gen (X := 0) (G := .var 0) hA ?_
+    rw [F.sub_var]
+    have h' := Der.inv_all (X := 0) (G := .var 0) h A
+    rw [F.sub_var] at h'
+    exact hV Γ A h'
+  | .and φ ψ, Γ, h =>
+    Der.and (verFm_lift hV φ Γ (Der.inv_and h).1) (verFm_lift hV ψ Γ (Der.inv_and h).2)
+  | .imp φ ψ, Γ, h =>
+    Der.aug (D := enc φ) (P := Γ.map enc ++ C)
+      (verFm_lift hV ψ (φ :: Γ) (Der.inv_imp (D := enc φ) (G := enc ψ) h))
+  | .or φ ψ, Γ, h => by
+    have hA := fresh_exists (Γ.map enc ++ C) (enc (.or φ ψ))
+    generalize bndL (Γ.map enc ++ C) + (enc (.or φ ψ)).bnd = A at hA
+    refine Der.gen (X := 0) (G := orB (enc φ) (enc ψ)) hA ?_
+    rw [orB_inst (enc_closed φ 0) (enc_closed ψ 0)]
+    have h' := Der.inv_all (X := 0) (G := orB (enc φ) (enc ψ)) h A
+    rw [orB_inst (enc_closed φ 0) (enc_closed ψ 0)] at h'
+    exact Der.aug (hV (.and (.imp φ (.atom A)) (.imp ψ (.atom A)) :: Γ) A (Der.inv_imp h'))
+
+-- P1(a): el contenido es la veracidad ante fórmulas
+theorem cont_iff_verFm (B C : List F) : (∀ φ, supp B φ → supp C φ) ↔ VerFm B C := by
+  constructor
+  · intro h Γ a d
+    exact impL_to a Γ C ((sis _ C).mp (h _ ((sis _ B).mpr (impL_of a Γ B d))))
+  · intro hV φ hφ
+    exact (sis φ C).mpr (verFm_lift hV φ [] ((sis φ B).mp hφ))
+
+-- corte con todas las cláusulas de L
+theorem cutL {C : List F} {G : F} : ∀ (L : List F),
+    (∀ K, K ∈ L → K.neutral ∧ K.closed ∧ Der C K) →
+    ∀ (E : List F), Der (E ++ L) G → Der (E ++ C) G
+  | [], _, E, h => Der.mono h (fun x hx => by
+      cases List.mem_append.mp hx with
+      | inl h1 => exact List.mem_append.mpr (Or.inl h1)
+      | inr h1 => cases h1)
+  | K :: L, hL, E, h => by
+    have hK := hL K mem0
+    have h1 : Der (K :: (E ++ L)) G := Der.mono h (fun x hx => by
+      cases List.mem_append.mp hx with
+      | inl h2 => exact List.mem_cons.mpr (Or.inr (List.mem_append.mpr (Or.inl h2)))
+      | inr h2 =>
+        cases List.mem_cons.mp h2 with
+        | inl e => exact List.mem_cons.mpr (Or.inl e)
+        | inr h3 => exact List.mem_cons.mpr (Or.inr (List.mem_append.mpr (Or.inr h3))))
+    have h2 := cut hK.1 hK.2.1 hK.2.2 h1
+    have h3 := cutL L (fun K' hK' => hL K' (List.mem_cons.mpr (Or.inr hK'))) (C ++ E)
+      (Der.mono h2 (fun x hx => by rw [List.append_assoc]; exact hx))
+    refine Der.mono h3 (fun x hx => ?_)
+    cases List.mem_append.mp hx with
+    | inl h4 =>
+      cases List.mem_append.mp h4 with
+      | inl h5 => exact List.mem_append.mpr (Or.inr h5)
+      | inr h5 => exact List.mem_append.mpr (Or.inl h5)
+    | inr h4 => exact List.mem_append.mpr (Or.inr h4)
+
+-- reglas atómicas de cualquier nivel: sin ∀ ni ∪
+def F.plain : F → Prop
+  | .atm _   => True
+  | .imp f g => f.plain ∧ g.plain
+  | .and f g => f.plain ∧ g.plain
+  | _        => False
+
+def F.dec1 : F → Fm
+  | .atm a   => .atom a
+  | .imp f g => .imp f.dec1 g.dec1
+  | .and f g => .and f.dec1 g.dec1
+  | _        => .bot
+
+theorem enc_dec1 : ∀ (D : F), D.plain → enc D.dec1 = D
+  | .atm _, _ => rfl
+  | .imp f g, h => by
+    show F.imp (enc f.dec1) (enc g.dec1) = _
+    rw [enc_dec1 f (And.left h), enc_dec1 g (And.right h)]
+  | .and f g, h => by
+    show F.and (enc f.dec1) (enc g.dec1) = _
+    rw [enc_dec1 f (And.left h), enc_dec1 g (And.right h)]
+  | .var _, h | .or _ _, h | .all _ _, h => False.elim h
+
+theorem F.plain_neutral : ∀ (D : F), D.plain → D.neutral
+  | .atm _, _ => trivial
+  | .imp f g, h => And.intro (F.plain_neutral f (And.left h)) (F.plain_neutral g (And.right h))
+  | .and f g, h => And.intro (F.plain_neutral f (And.left h)) (F.plain_neutral g (And.right h))
+  | .var _, h | .or _ _, h | .all _ _, h => False.elim h
+
+theorem F.plain_closed : ∀ (D : F), D.plain → D.closed
+  | .atm _, _ => fun _ h => h
+  | .imp f g, h => closed_imp (F.plain_closed f (And.left h)) (F.plain_closed g (And.right h))
+  | .and f g, h => closed_and (F.plain_closed f (And.left h)) (F.plain_closed g (And.right h))
+  | .var _, h | .or _ _, h | .all _ _, h => False.elim h
+
+-- P1(b): sin ∀, el contenido determina la veracidad
+theorem cont_ver_plain {B : List F} (hB : ∀ D, D ∈ B → D.plain) (C : List F) :
+    (∀ φ, supp B φ → supp C φ) ↔ Ver B C := by
+  constructor
+  · intro h E a d
+    refine cutL B (fun K hK => ?_) E d
+    have hp := hB K hK
+    refine And.intro (F.plain_neutral K hp) (And.intro (F.plain_closed K hp) ?_)
+    have d1 : Der B (enc K.dec1) := by
+      rw [enc_dec1 K hp]
+      exact identity (F.plain_neutral K hp) (F.plain_closed K hp) (Elab.mem hK)
+    have d2 := (sis _ C).mp (h _ ((sis _ B).mpr d1))
+    rw [enc_dec1 K hp] at d2
+    exact d2
+  · intro hV φ hφ
+    exact ver_supp hV φ hφ
+
+-- índices de variable positivos: la variable 0 es la de ⟦⊥⟧ y ⟦∨⟧
+def F.pos : F → Prop
+  | .atm _   => True
+  | .var X   => 0 < X
+  | .imp f g => f.pos ∧ g.pos
+  | .and f g => f.pos ∧ g.pos
+  | .or _ _  => False
+  | .all X f => 0 < X ∧ f.pos
+
+def F.dec : F → Fm2
+  | .atm a   => .atom a
+  | .var X   => .pvar (X - 1)
+  | .imp f g => .imp f.dec g.dec
+  | .and f g => .and f.dec g.dec
+  | .or f g  => .or f.dec g.dec
+  | .all X f => .all (X - 1) f.dec
+
+theorem enc2_dec : ∀ (D : F), D.pos → enc2 D.dec = D
+  | .atm _, _ => rfl
+  | .var X, h => by
+    show F.var (X - 1 + 1) = F.var X
+    have h' : 0 < X := h
+    have e : X - 1 + 1 = X := by omega
+    rw [e]
+  | .imp f g, h => by
+    show F.imp (enc2 f.dec) (enc2 g.dec) = _
+    rw [enc2_dec f (And.left h), enc2_dec g (And.right h)]
+  | .and f g, h => by
+    show F.and (enc2 f.dec) (enc2 g.dec) = _
+    rw [enc2_dec f (And.left h), enc2_dec g (And.right h)]
+  | .or _ _, h => False.elim h
+  | .all X f, h => by
+    show F.all (X - 1 + 1) (enc2 f.dec) = _
+    have h' : 0 < X := And.left h
+    have e : X - 1 + 1 = X := by omega
+    rw [e, enc2_dec f (And.right h)]
+
+theorem dec_fr : ∀ (D : F), D.pos → ∀ X, D.dec.fr X → D.fr (X + 1)
+  | .atm _, _, _, h => h
+  | .var Y, hp, X, h => by
+    have h1 : Y - 1 = X := h
+    have h2 : 0 < Y := hp
+    show Y = X + 1
+    omega
+  | .imp f g, hp, X, h => Or.elim h
+      (fun k => Or.inl (dec_fr f (And.left hp) X k))
+      (fun k => Or.inr (dec_fr g (And.right hp) X k))
+  | .and f g, hp, X, h => Or.elim h
+      (fun k => Or.inl (dec_fr f (And.left hp) X k))
+      (fun k => Or.inr (dec_fr g (And.right hp) X k))
+  | .or _ _, hp, _, _ => False.elim hp
+  | .all Y f, hp, X, h => by
+    have h1 : Y - 1 ≠ X ∧ f.dec.fr X := h
+    have h2 : 0 < Y := And.left hp
+    have h3 := h1.1
+    exact And.intro (by omega) (dec_fr f (And.right hp) X h1.2)
+
+-- P1(c): en segundo orden el contenido determina la veracidad de toda base neutra
+theorem cont2_ver {B : List F} (hB : ∀ D, D ∈ B → D.neutral ∧ D.closed ∧ D.pos) (C : List F) :
+    (∀ φ, φ.closed → Supp2 B φ → Supp2 C φ) ↔ Ver B C := by
+  constructor
+  · intro h E a d
+    refine cutL B (fun K hK => ?_) E d
+    have hK' := hB K hK
+    refine And.intro hK'.1 (And.intro hK'.2.1 ?_)
+    have hc : K.dec.closed := fun X k => hK'.2.1 (X + 1) (dec_fr K hK'.2.2 X k)
+    have d1 : Der B (enc2 K.dec) := by
+      rw [enc2_dec K hK'.2.2]
+      exact identity hK'.1 hK'.2.1 (Elab.mem hK)
+    have d2 := (sis2 K.dec.sz K.dec C (Nat.le_refl _) hc).mp
+      (h K.dec hc ((sis2 K.dec.sz K.dec B (Nat.le_refl _) hc).mpr d1))
+    rw [enc2_dec K hK'.2.2] at d2
+    exact d2
+  · intro hV φ hc hφ
+    exact (sis2 φ.sz φ C (Nat.le_refl _) hc).mpr
+      (ver_lift hV _ (enc2 φ) (Nat.lt_succ_self _) [] ((sis2 φ.sz φ B (Nat.le_refl _) hc).mp hφ))
+
+/-! ## P1 falla con ∀ en las bases -/
+
+-- todas las cabezas son la variable X
+def Hd (X : Nat) : F → Prop
+  | .var Y     => Y = X
+  | .imp _ D   => Hd X D
+  | .and D₁ D₂ => Hd X D₁ ∧ Hd X D₂
+  | _          => False
+
+-- todas las cabezas son el átomo y
+def Ha (y : Nat) : F → Prop
+  | .atm b     => b = y
+  | .imp _ D   => Ha y D
+  | .and D₁ D₂ => Ha y D₁ ∧ Ha y D₂
+  | _          => False
+
+-- ∀ que ligan la cabeza; true: cláusula, false: meta
+def HB : F → Bool → Prop
+  | .atm _, _       => True
+  | .var _, _       => True
+  | .imp f g, b     => HB f (!b) ∧ HB g b
+  | .and f g, b     => HB f b ∧ HB g b
+  | .or f g, b      => HB f b ∧ HB g b
+  | .all X f, true  => HB f true ∧ Hd X f
+  | .all _ f, false => HB f false
+
+theorem Hd_sub_eq {X A : Nat} : ∀ (D : F), Hd X D → Ha A (D.sub X A)
+  | .var Y, h => by
+    have e : Y = X := h
+    rw [e, F.sub_var]
+    exact (rfl : A = A)
+  | .imp _ D, h => Hd_sub_eq D h
+  | .and D₁ D₂, h => And.intro (Hd_sub_eq D₁ (And.left h)) (Hd_sub_eq D₂ (And.right h))
+  | .atm _, h | .or _ _, h | .all _ _, h => False.elim h
+
+theorem Hd_sub_ne {Z X A : Nat} (hZ : Z ≠ X) : ∀ (D : F), Hd Z D → Hd Z (D.sub X A)
+  | .var Y, h => by
+    have e : Y = Z := h
+    have e' : ¬ Y = X := fun k => hZ (e.symm.trans k)
+    rw [F.sub, ite_eq_right e']
+    exact e
+  | .imp _ D, h => Hd_sub_ne hZ D h
+  | .and D₁ D₂, h => And.intro (Hd_sub_ne hZ D₁ (And.left h)) (Hd_sub_ne hZ D₂ (And.right h))
+  | .atm _, h | .or _ _, h | .all _ _, h => False.elim h
+
+theorem HB_sub {X A : Nat} : ∀ (D : F) (b : Bool), HB D b → HB (D.sub X A) b
+  | .atm _, _, _ => trivial
+  | .var Y, _, _ => by
+    by_cases e : Y = X
+    · rw [F.sub, ite_eq_left e]; trivial
+    · rw [F.sub, ite_eq_right e]; trivial
+  | .imp f g, b, h => And.intro (HB_sub f (!b) (And.left h)) (HB_sub g b (And.right h))
+  | .and f g, b, h => And.intro (HB_sub f b (And.left h)) (HB_sub g b (And.right h))
+  | .or f g, b, h => And.intro (HB_sub f b (And.left h)) (HB_sub g b (And.right h))
+  | .all Y f, true, h => by
+    by_cases e : Y = X
+    · rw [F.sub, ite_eq_left e]; exact h
+    · rw [F.sub, ite_eq_right e]
+      exact And.intro (HB_sub f true (And.left h)) (Hd_sub_ne e f (And.right h))
+  | .all Y f, false, h => by
+    by_cases e : Y = X
+    · rw [F.sub, ite_eq_left e]; exact h
+    · rw [F.sub, ite_eq_right e]; exact HB_sub f false h
+
+theorem occ_sub {y X A : Nat} (hA : A ≠ y) : ∀ (D : F), ¬ D.occ y → ¬ (D.sub X A).occ y
+  | .atm _, h => h
+  | .var Y, _ => by
+    by_cases e : Y = X
+    · rw [F.sub, ite_eq_left e]; exact fun k => hA (Eq.symm k)
+    · rw [F.sub, ite_eq_right e]; exact fun k => k
+  | .imp f g, h => fun k => Or.elim k
+      (fun k' => occ_sub hA f (fun j => h (Or.inl j)) k')
+      (fun k' => occ_sub hA g (fun j => h (Or.inr j)) k')
+  | .and f g, h => fun k => Or.elim k
+      (fun k' => occ_sub hA f (fun j => h (Or.inl j)) k')
+      (fun k' => occ_sub hA g (fun j => h (Or.inr j)) k')
+  | .or f g, h => fun k => Or.elim k
+      (fun k' => occ_sub hA f (fun j => h (Or.inl j)) k')
+      (fun k' => occ_sub hA g (fun j => h (Or.inr j)) k')
+  | .all Y f, h => by
+    by_cases e : Y = X
+    · rw [F.sub, ite_eq_left e]; exact h
+    · rw [F.sub, ite_eq_right e]; exact occ_sub hA f h
+
+theorem elab_HB {P : List F} (hP : ∀ D, D ∈ P → HB D true) {E : F} (h : Elab P E) :
+    HB E true := by
+  induction h with
+  | mem h => exact hP _ h
+  | andL _ ih => exact And.left ih
+  | andR _ ih => exact And.right ih
+  | headL _ ih => exact And.intro (And.left ih) (And.left (And.right ih))
+  | headR _ ih => exact And.intro (And.left ih) (And.right (And.right ih))
+  | curry _ ih =>
+    exact And.intro (And.intro (And.left ih) (And.left (And.right ih))) (And.right (And.right ih))
+  | inst _ _ ih => exact HB_sub _ true (And.left ih)
+  | hinst _ _ ih => exact And.intro (And.left ih) (HB_sub _ true (And.left (And.right ih)))
+
+-- sin y en P: una cláusula resuelta no menciona y, o todas sus cabezas son y
+theorem elab_y {y : Nat} {P : List F} (hP : ∀ D, D ∈ P → HB D true ∧ ¬ D.occ y) {E : F}
+    (h : Elab P E) : HB E true ∧ (¬ E.occ y ∨ Ha y E) := by
+  induction h with
+  | mem h => exact And.intro (hP _ h).1 (Or.inl (hP _ h).2)
+  | andL _ ih =>
+    refine And.intro (And.left ih.1) ?_
+    cases ih.2 with
+    | inl k => exact Or.inl (fun j => k (Or.inl j))
+    | inr k => exact Or.inr (And.left k)
+  | andR _ ih =>
+    refine And.intro (And.right ih.1) ?_
+    cases ih.2 with
+    | inl k => exact Or.inl (fun j => k (Or.inr j))
+    | inr k => exact Or.inr (And.right k)
+  | headL _ ih =>
+    refine And.intro (And.intro (And.left ih.1) (And.left (And.right ih.1))) ?_
+    cases ih.2 with
+    | inl k => exact Or.inl (fun j => Or.elim j (fun j' => k (Or.inl j'))
+        (fun j' => k (Or.inr (Or.inl j'))))
+    | inr k => exact Or.inr (And.left k)
+  | headR _ ih =>
+    refine And.intro (And.intro (And.left ih.1) (And.right (And.right ih.1))) ?_
+    cases ih.2 with
+    | inl k => exact Or.inl (fun j => Or.elim j (fun j' => k (Or.inl j'))
+        (fun j' => k (Or.inr (Or.inr j'))))
+    | inr k => exact Or.inr (And.right k)
+  | curry _ ih =>
+    refine And.intro (And.intro (And.intro (And.left ih.1) (And.left (And.right ih.1)))
+      (And.right (And.right ih.1))) ?_
+    cases ih.2 with
+    | inl k => exact Or.inl (fun j => Or.elim j
+        (fun j' => Or.elim j' (fun a => k (Or.inl a)) (fun a => k (Or.inr (Or.inl a))))
+        (fun j' => k (Or.inr (Or.inr j'))))
+    | inr k => exact Or.inr k
+  | @inst _ D A _ ih =>
+    refine And.intro (HB_sub D true (And.left ih.1)) ?_
+    cases ih.2 with
+    | inl k =>
+      by_cases e : A = y
+      · rw [e]; exact Or.inr (Hd_sub_eq D (And.right ih.1))
+      · exact Or.inl (occ_sub e D k)
+    | inr k => exact False.elim k
+  | @hinst _ _ D A _ ih =>
+    refine And.intro (And.intro (And.left ih.1) (HB_sub D true (And.left (And.right ih.1)))) ?_
+    cases ih.2 with
+    | inl k =>
+      by_cases e : A = y
+      · rw [e]; exact Or.inr (Hd_sub_eq D (And.right (And.right ih.1)))
+      · exact Or.inl (fun j => Or.elim j (fun j' => k (Or.inl j'))
+          (fun j' => occ_sub e D (fun a => k (Or.inr a)) j'))
+    | inr k => exact False.elim k
+
+-- un hecho fresco no sirve si los ∀ ligan la cabeza
+theorem inert (y : Nat) : ∀ (n : Nat) (P : List F) (G : F), Op n (.atm y :: P) G →
+    (∀ D, D ∈ P → HB D true ∧ ¬ D.occ y) → HB G false → ¬ G.occ y → Op n P G := by
+  intro n
+  induction n with
+  | zero => intro P G h; cases h
+  | succ k ih =>
+    intro P G h hP hG hy
+    cases h with
+    | @fact _ _ _ e =>
+      cases Elab.split (L₁ := [.atm y]) (L₂ := P) e with
+      | inl e' => exact False.elim (hy (Eq.symm (F.atm.inj (Elab.atm_only e'))))
+      | inr e' => exact Op.fact e'
+    | @back _ _ G' A e h' =>
+      cases Elab.split (L₁ := [.atm y]) (L₂ := P) e with
+      | inl e' => cases (Elab.atm_only e')
+      | inr e' =>
+        have k1 := elab_y hP e'
+        have k2 : ¬ (F.imp G' (F.atm A)).occ y := by
+          cases k1.2 with
+          | inl j => exact j
+          | inr j =>
+            have j' : A = y := j
+            exact False.elim (hy (Eq.symm j'))
+        exact Op.back e' (ih P G' h' hP (And.left k1.1) (fun j => k2 (Or.inl j)))
+    | and h₁ h₂ =>
+      exact Op.and (ih P _ h₁ hP (And.left hG) (fun j => hy (Or.inl j)))
+        (ih P _ h₂ hP (And.right hG) (fun j => hy (Or.inr j)))
+    | orL h' => exact Op.orL (ih P _ h' hP (And.left hG) (fun j => hy (Or.inl j)))
+    | orR h' => exact Op.orR (ih P _ h' hP (And.right hG) (fun j => hy (Or.inr j)))
+    | @aug _ _ D G' h' =>
+      have h'' : Op k (.atm y :: D :: P) G' := Op.mono k h' (fun E hE => mem_swap hE)
+      refine Op.aug (ih (D :: P) G' h'' (fun x hx => ?_) (And.right hG) (fun j => hy (Or.inr j)))
+      cases List.mem_cons.mp hx with
+      | inl e => rw [e]; exact And.intro (And.left hG) (fun j => hy (Or.inl j))
+      | inr hx' => exact hP x hx'
+    | @gen _ _ _ G' A hA h' =>
+      have hAy : A ≠ y := fun e => hA.1 (.atm y) mem0 e
+      exact Op.gen (And.intro (fun D hD => hA.1 D (List.mem_cons.mpr (Or.inr hD))) hA.2)
+        (ih P _ h' hP (HB_sub G' false hG) (occ_sub hAy G' hy))
+
+-- r = 0, q = 1; B = {∀Y(Y ⊃ r) ⊃ q}, C = {r ⊃ q}
+abbrev eAny : F := .all 1 (.imp (.var 1) (.atm 0))
+abbrev bQ : F := .imp eAny (.atm 1)
+abbrev cQ : F := .imp (.atm 0) (.atm 1)
+
+theorem eAny_sub (A : Nat) : (F.imp (.var 1) (.atm 0)).sub 1 A = .imp (.atm A) (.atm 0) := by
+  simp [F.sub]
+
+theorem hb_bQ : HB bQ true := And.intro (And.intro trivial trivial) trivial
+
+theorem b_der_c : Der [bQ] cQ := by
+  apply Der.aug
+  refine Der.back (G := eAny) (Elab.mem (List.mem_cons.mpr (Or.inr mem0))) ?_
+  have hA := fresh_exists (F.atm 0 :: [bQ]) eAny
+  generalize bndL (F.atm 0 :: [bQ]) + eAny.bnd = A at hA
+  refine Der.gen hA ?_
+  rw [eAny_sub]
+  apply Der.aug
+  exact Der.fact (Elab.mem (List.mem_cons.mpr (Or.inr mem0)))
+
+theorem ver_cb : Ver [cQ] [bQ] := fun E a d => by
+  have d1 : Der (cQ :: E) (.atm a) := Der.mono d (fun x hx => by
+    cases List.mem_append.mp hx with
+    | inl h1 => exact List.mem_cons.mpr (Or.inr h1)
+    | inr h1 => exact List.mem_cons.mpr (Or.inl (List.mem_singleton.mp h1)))
+  have d2 := cut (K := cQ) (And.intro trivial trivial) (closed_imp (closed_atm 0) (closed_atm 1))
+    b_der_c d1
+  refine Der.mono d2 (fun x hx => ?_)
+  cases List.mem_append.mp hx with
+  | inl h1 => exact List.mem_append.mpr (Or.inr h1)
+  | inr h1 => exact List.mem_append.mpr (Or.inl h1)
+
+theorem eb_q : Der ([eAny] ++ [bQ]) (.atm 1) := by
+  refine Der.back (G := eAny) (Elab.mem (List.mem_cons.mpr (Or.inr mem0))) ?_
+  have hA := fresh_exists ([eAny] ++ [bQ]) eAny
+  generalize bndL ([eAny] ++ [bQ]) + eAny.bnd = A at hA
+  refine Der.gen hA ?_
+  rw [eAny_sub]
+  apply Der.aug
+  refine Der.back (G := .atm A) ?_ (Der.fact (Elab.mem mem0))
+  have e := Elab.inst (P := F.atm A :: ([eAny] ++ [bQ])) A
+    (Elab.mem (D := eAny) (List.mem_cons.mpr (Or.inr mem0)))
+  rw [eAny_sub] at e
+  exact e
+
+theorem elab_ec {E : F} (h : Elab [eAny, cQ] E) :
+    E = eAny ∨ E = cQ ∨ ∃ A, E = .imp (.atm A) (.atm 0) := by
+  induction h with
+  | mem h =>
+    cases List.mem_cons.mp h with
+    | inl e => exact Or.inl e
+    | inr h' =>
+      cases List.mem_cons.mp h' with
+      | inl e => exact Or.inr (Or.inl e)
+      | inr h'' => cases h''
+  | andL _ ih =>
+    cases ih with
+    | inl e => cases e
+    | inr ih' =>
+      cases ih' with
+      | inl e => cases e
+      | inr ih'' => cases ih'' with | intro _ e => cases e
+  | andR _ ih =>
+    cases ih with
+    | inl e => cases e
+    | inr ih' =>
+      cases ih' with
+      | inl e => cases e
+      | inr ih'' => cases ih'' with | intro _ e => cases e
+  | headL _ ih =>
+    cases ih with
+    | inl e => cases e
+    | inr ih' =>
+      cases ih' with
+      | inl e => cases e
+      | inr ih'' => cases ih'' with | intro _ e => cases e
+  | headR _ ih =>
+    cases ih with
+    | inl e => cases e
+    | inr ih' =>
+      cases ih' with
+      | inl e => cases e
+      | inr ih'' => cases ih'' with | intro _ e => cases e
+  | curry _ ih =>
+    cases ih with
+    | inl e => cases e
+    | inr ih' =>
+      cases ih' with
+      | inl e => cases e
+      | inr ih'' => cases ih'' with | intro _ e => cases e
+  | hinst _ _ ih =>
+    cases ih with
+    | inl e => cases e
+    | inr ih' =>
+      cases ih' with
+      | inl e => cases e
+      | inr ih'' => cases ih'' with | intro _ e => cases e
+  | inst A _ ih =>
+    cases ih with
+    | inl e =>
+      cases e
+      exact Or.inr (Or.inr ⟨A, eAny_sub A⟩)
+    | inr ih' =>
+      cases ih' with
+      | inl e => cases e
+      | inr ih'' => cases ih'' with | intro _ e => cases e
+
+-- de {∀Z(Z ⊃ r), r ⊃ q} no sale ningún átomo
+theorem ec_no_atom : ∀ (n a : Nat), ¬ Op n [eAny, cQ] (.atm a) := by
+  intro n
+  induction n with
+  | zero => intro a h; cases h
+  | succ k ih =>
+    intro a h
+    cases h with
+    | fact e =>
+      cases elab_ec e with
+      | inl e' => cases e'
+      | inr e' =>
+        cases e' with
+        | inl e'' => cases e''
+        | inr e'' => cases e'' with | intro _ e3 => cases e3
+    | back e h' =>
+      cases elab_ec e with
+      | inl e' => cases e'
+      | inr e' =>
+        cases e' with
+        | inl e'' =>
+          cases e''
+          exact ih 0 h'
+        | inr e'' =>
+          cases e'' with
+          | intro B e3 =>
+            cases e3
+            exact ih B h'
+
+theorem not_ver_bc : ¬ Ver [bQ] [cQ] := by
+  intro hV
+  cases hV [eAny] 1 eb_q with
+  | intro n h => exact ec_no_atom n 1 h
+
+-- en contextos cuyos ∀ ligan la cabeza, la cláusula de B actúa como la de C
+theorem sim_bc (s : Nat) : ∀ (n : Nat), n < s → ∀ (P : List F) (G : F), Op n (bQ :: P) G →
+    (∀ D, D ∈ P → HB D true) → HB G false → Op n (cQ :: P) G := by
+  induction s with
+  | zero => intro n hn; exact absurd hn (Nat.not_lt_zero _)
+  | succ s ih =>
+    intro n hn P G h hP hG
+    cases h with
+    | @fact _ _ _ e =>
+      cases Elab.split (L₁ := [bQ]) (L₂ := P) e with
+      | inl e' => cases (Elab.clause_only e')
+      | inr e' => exact Op.fact (Elab.mono (fun x hx => List.mem_cons.mpr (Or.inr hx)) e')
+    | @back k _ G' _ e h' =>
+      cases Elab.split (L₁ := [bQ]) (L₂ := P) e with
+      | inl e' =>
+        cases (Elab.clause_only e')
+        cases h' with
+        | @gen _ _ _ _ y hy h1 =>
+          rw [eAny_sub] at h1
+          cases h1 with
+          | @aug k2 _ _ _ h2 =>
+            have hy0 : ¬ (F.atm 0).occ y := fun j => hy.1 bQ mem0 (Or.inl (Or.inr j))
+            have h3 := inert y k2 (bQ :: P) (.atm 0) h2 (fun x hx => by
+              cases List.mem_cons.mp hx with
+              | inl e2 => rw [e2]; exact And.intro hb_bQ (hy.1 bQ mem0)
+              | inr hx' => exact And.intro (hP x hx') (hy.1 x (List.mem_cons.mpr (Or.inr hx'))))
+              trivial hy0
+            have h4 := ih k2 (by omega) P (.atm 0) h3 hP trivial
+            exact Op.lift (Op.back (Elab.mem mem0) h4) (by omega)
+      | inr e' =>
+        exact Op.back (Elab.mono (fun x hx => List.mem_cons.mpr (Or.inr hx)) e')
+          (ih k (by omega) P G' h' hP (And.left (elab_HB hP e')))
+    | and h₁ h₂ =>
+      exact Op.and (ih _ (by omega) P _ h₁ hP (And.left hG))
+        (ih _ (by omega) P _ h₂ hP (And.right hG))
+    | orL h' => exact Op.orL (ih _ (by omega) P _ h' hP (And.left hG))
+    | orR h' => exact Op.orR (ih _ (by omega) P _ h' hP (And.right hG))
+    | @aug k _ D G' h' =>
+      have h1 : Op k (bQ :: D :: P) G' := Op.mono k h' (fun E hE => mem_swap hE)
+      have h2 := ih k (by omega) (D :: P) G' h1 (fun x hx => by
+        cases List.mem_cons.mp hx with
+        | inl e => rw [e]; exact And.left hG
+        | inr hx' => exact hP x hx') (And.right hG)
+      exact Op.aug (Op.mono k h2 (fun E hE => mem_swap hE))
+    | @gen k _ X G' A hA h' =>
+      have hA' : Fresh A (cQ :: P) (.all X G') := by
+        refine And.intro (fun x hx => ?_) hA.2
+        cases List.mem_cons.mp hx with
+        | inl e =>
+          rw [e]
+          exact fun j => hA.1 bQ mem0 (Or.elim j (fun j' => Or.inl (Or.inr j')) (fun j' => Or.inr j'))
+        | inr hx' => exact hA.1 x (List.mem_cons.mpr (Or.inr hx'))
+      exact Op.gen hA' (ih k (by omega) P _ h' hP (HB_sub G' false hG))
+
+theorem enc_HB : ∀ (φ : Fm), HB (enc φ) true ∧ HB (enc φ) false
+  | .atom _ => And.intro trivial trivial
+  | .bot => And.intro (And.intro trivial rfl) trivial
+  | .and φ ψ => And.intro (And.intro (enc_HB φ).1 (enc_HB ψ).1)
+      (And.intro (enc_HB φ).2 (enc_HB ψ).2)
+  | .imp φ ψ => And.intro (And.intro (enc_HB φ).2 (enc_HB ψ).1)
+      (And.intro (enc_HB φ).1 (enc_HB ψ).2)
+  | .or φ ψ => And.intro
+      (And.intro (And.intro (And.intro (And.intro (enc_HB φ).1 trivial)
+        (And.intro (enc_HB ψ).1 trivial)) trivial) rfl)
+      (And.intro (And.intro (And.intro (enc_HB φ).2 trivial)
+        (And.intro (enc_HB ψ).2 trivial)) trivial)
+
+-- P1(d): mismo contenido, sin veracidad mutua
+theorem p1_fails : (∀ φ, supp [bQ] φ ↔ supp [cQ] φ) ∧ Ver [cQ] [bQ] ∧ ¬ Ver [bQ] [cQ] := by
+  refine And.intro (fun φ => Iff.intro ?_ (ver_supp ver_cb φ)) (And.intro ver_cb not_ver_bc)
+  intro hφ
+  cases (sis φ [bQ]).mp hφ with
+  | intro n h =>
+    exact (sis φ [cQ]).mpr ⟨n, sim_bc (n + 1) n (Nat.lt_succ_self n) [] (enc φ) h
+      (fun _ hx => by cases hx) (enc_HB φ).2⟩
+
+/-! ## P1: clausuras universales -/
+
+-- sin ∀
+def Fm2.qf : Fm2 → Prop
+  | .all _ _ => False
+  | .and φ ψ => φ.qf ∧ ψ.qf
+  | .or φ ψ  => φ.qf ∧ ψ.qf
+  | .imp φ ψ => φ.qf ∧ ψ.qf
+  | _        => True
+
+-- ∀X⃗ χ con χ sin ∀
+def Fm2.pi : Fm2 → Prop
+  | .all _ φ => φ.pi
+  | .atom _  => True
+  | .pvar _  => True
+  | .bot     => True
+  | .and φ ψ => φ.qf ∧ ψ.qf
+  | .or φ ψ  => φ.qf ∧ ψ.qf
+  | .imp φ ψ => φ.qf ∧ ψ.qf
+
+def Fm2.toFm : Fm2 → Fm
+  | .atom a  => .atom a
+  | .and φ ψ => .and φ.toFm ψ.toFm
+  | .or φ ψ  => .or φ.toFm ψ.toFm
+  | .imp φ ψ => .imp φ.toFm ψ.toFm
+  | _        => .bot
+
+theorem enc2_toFm : ∀ (φ : Fm2), φ.qf → φ.closed → enc2 φ = enc φ.toFm
+  | .atom _, _, _ => rfl
+  | .pvar X, _, hc => False.elim (hc X rfl)
+  | .bot, _, _ => rfl
+  | .and φ ψ, hq, hc => by
+    show F.and (enc2 φ) (enc2 ψ) = F.and (enc φ.toFm) (enc ψ.toFm)
+    rw [enc2_toFm φ (And.left hq) (fun X k => hc X (Or.inl k)),
+      enc2_toFm ψ (And.right hq) (fun X k => hc X (Or.inr k))]
+  | .or φ ψ, hq, hc => by
+    show F.all 0 (orB (enc2 φ) (enc2 ψ)) = F.all 0 (orB (enc φ.toFm) (enc ψ.toFm))
+    rw [enc2_toFm φ (And.left hq) (fun X k => hc X (Or.inl k)),
+      enc2_toFm ψ (And.right hq) (fun X k => hc X (Or.inr k))]
+  | .imp φ ψ, hq, hc => by
+    show F.imp (enc2 φ) (enc2 ψ) = F.imp (enc φ.toFm) (enc ψ.toFm)
+    rw [enc2_toFm φ (And.left hq) (fun X k => hc X (Or.inl k)),
+      enc2_toFm ψ (And.right hq) (fun X k => hc X (Or.inr k))]
+  | .all _ _, hq, _ => False.elim hq
+
+theorem Fm2.qf_sub (X a : Nat) : ∀ (φ : Fm2), φ.qf → (φ.sub X a).qf
+  | .atom _, _ => trivial
+  | .pvar Y, _ => by
+    by_cases e : Y = X
+    · rw [Fm2.sub, ite_eq_left e]; trivial
+    · rw [Fm2.sub, ite_eq_right e]; trivial
+  | .bot, _ => trivial
+  | .and φ ψ, h => And.intro (Fm2.qf_sub X a φ (And.left h)) (Fm2.qf_sub X a ψ (And.right h))
+  | .or φ ψ, h => And.intro (Fm2.qf_sub X a φ (And.left h)) (Fm2.qf_sub X a ψ (And.right h))
+  | .imp φ ψ, h => And.intro (Fm2.qf_sub X a φ (And.left h)) (Fm2.qf_sub X a ψ (And.right h))
+  | .all _ _, h => False.elim h
+
+theorem Fm2.pi_sub (X a : Nat) : ∀ (φ : Fm2), φ.pi → (φ.sub X a).pi
+  | .all Y φ, h => by
+    by_cases e : Y = X
+    · rw [Fm2.sub, ite_eq_left e]; exact h
+    · rw [Fm2.sub, ite_eq_right e]; exact Fm2.pi_sub X a φ h
+  | .atom _, _ => trivial
+  | .pvar Y, _ => by
+    by_cases e : Y = X
+    · rw [Fm2.sub, ite_eq_left e]; trivial
+    · rw [Fm2.sub, ite_eq_right e]; trivial
+  | .bot, _ => trivial
+  | .and φ ψ, h => And.intro (Fm2.qf_sub X a φ (And.left h)) (Fm2.qf_sub X a ψ (And.right h))
+  | .or φ ψ, h => And.intro (Fm2.qf_sub X a φ (And.left h)) (Fm2.qf_sub X a ψ (And.right h))
+  | .imp φ ψ, h => And.intro (Fm2.qf_sub X a φ (And.left h)) (Fm2.qf_sub X a ψ (And.right h))
+
+theorem cont_qf {B C : List F} (h : ∀ φ, supp B φ → supp C φ) (φ : Fm2) (hq : φ.qf)
+    (hc : φ.closed) (d : Der B (enc2 φ)) : Der C (enc2 φ) := by
+  rw [enc2_toFm φ hq hc] at d ⊢
+  exact (sis _ C).mp (h _ ((sis _ B).mpr d))
+
+-- el contenido de primer orden ve las clausuras universales
+theorem cont_pi {B C : List F} (h : ∀ φ, supp B φ → supp C φ) : ∀ (n : Nat) (φ : Fm2),
+    φ.sz < n → φ.pi → φ.closed → Der B (enc2 φ) → Der C (enc2 φ) := by
+  intro n
+  induction n with
+  | zero => intro φ hn; exact absurd hn (Nat.not_lt_zero _)
+  | succ n ih =>
+    intro φ hn hp hc d
+    cases φ with
+    | all X ψ =>
+      have hA := fresh_exists C (enc2 (.all X ψ))
+      generalize bndL C + (enc2 (.all X ψ)).bnd = A at hA
+      refine Der.gen (X := X + 1) (G := enc2 ψ) hA ?_
+      rw [← enc2_sub]
+      have d' := Der.inv_all (X := X + 1) (G := enc2 ψ) d A
+      rw [← enc2_sub] at d'
+      have e1 : (ψ.sub X A).sz = ψ.sz := Fm2.sz_sub X A ψ
+      have e2 : (Fm2.all X ψ).sz = ψ.sz + 1 := rfl
+      exact ih (ψ.sub X A) (by omega) (Fm2.pi_sub X A ψ hp) (Fm2.closed_inst hc) d'
+    | atom _ => exact cont_qf h _ hp hc d
+    | pvar _ => exact cont_qf h _ hp hc d
+    | bot => exact cont_qf h _ hp hc d
+    | and _ _ => exact cont_qf h _ hp hc d
+    | or _ _ => exact cont_qf h _ hp hc d
+    | imp _ _ => exact cont_qf h _ hp hc d
+
+-- P1(b'): si las cláusulas de B son clausuras universales, el contenido determina la veracidad
+theorem cont_ver_pi {B : List F} (hB : ∀ D, D ∈ B → D.neutral ∧ D.closed ∧ D.pos ∧ D.dec.pi)
+    (C : List F) : (∀ φ, supp B φ → supp C φ) ↔ Ver B C := by
+  constructor
+  · intro h E a d
+    refine cutL B (fun K hK => ?_) E d
+    have hK' := hB K hK
+    refine And.intro hK'.1 (And.intro hK'.2.1 ?_)
+    have hc : K.dec.closed := fun X k => hK'.2.1 (X + 1) (dec_fr K hK'.2.2.1 X k)
+    have d1 : Der B (enc2 K.dec) := by
+      rw [enc2_dec K hK'.2.2.1]
+      exact identity hK'.1 hK'.2.1 (Elab.mem hK)
+    have d2 := cont_pi h (K.dec.sz + 1) K.dec (Nat.lt_succ_self _) hK'.2.2.2 hc d1
+    rw [enc2_dec K hK'.2.2.1] at d2
+    exact d2
+  · intro hV φ hφ
+    exact ver_supp hV φ hφ
+
+-- {∀Z(Z ⊃ r)}: universal, y no equivale a ningún conjunto finito de fórmulas
+theorem eAny_pi : ∀ D, D ∈ [eAny] → D.neutral ∧ D.closed ∧ D.pos ∧ D.dec.pi := by
+  intro D hD
+  rw [List.mem_singleton.mp hD]
+  exact And.intro (And.intro trivial trivial)
+    (And.intro (fun X k => Or.elim (And.right k) (fun e => And.left k e) (fun e => e))
+      (And.intro (And.intro Nat.zero_lt_one (And.intro Nat.zero_lt_one trivial))
+        (And.intro trivial trivial)))
+
+theorem eAny_undef : ¬ ∃ Γ : List Fm, Ver [eAny] (Γ.map enc) ∧ Ver (Γ.map enc) [eAny] := by
+  intro hx
+  cases hx with
+  | intro Γ hΓ =>
+    have d0 : Der [eAny] eAny :=
+      identity (eAny_pi eAny mem0).1 (eAny_pi eAny mem0).2.1 (Elab.mem mem0)
+    have d1 : Der (Γ.map enc) eAny := ver_lift hΓ.1 _ eAny (Nat.lt_succ_self _) [] d0
+    have hy := fresh_exists (Γ.map enc) eAny
+    generalize bndL (Γ.map enc) + eAny.bnd = y at hy
+    have d2 := Der.inv_all (X := 1) (G := .imp (.var 1) (.atm 0)) d1 y
+    rw [eAny_sub] at d2
+    cases Der.inv_imp d2 with
+    | intro n h =>
+      have hP : ∀ D, D ∈ Γ.map enc → HB D true ∧ ¬ D.occ y := fun D hD => by
+        cases List.mem_map.mp hD with
+        | intro γ k =>
+          rw [← k.2]
+          exact And.intro (enc_HB γ).1 (hy.1 (enc γ) (List.mem_map.mpr ⟨γ, k.1, rfl⟩))
+      have h1 := inert y n (Γ.map enc) (.atm 0) h hP trivial (fun j => hy.2 (Or.inr j))
+      cases hΓ.2 [] 0 ⟨n, h1⟩ with
+      | intro m h2 =>
+        exact ec_no_atom m 0 (Op.mono m h2 (fun x hx => List.mem_cons.mpr (Or.inl
+          (List.mem_singleton.mp hx))))
+
+/-! ## Reingreso: ∀ positivo anidado con la variable solo exigida -/
+
+-- Y libre solo con polaridad b (true: exigida como meta)
+def F.pol (Y : Nat) : F → Bool → Prop
+  | .atm _,   _ => True
+  | .var Z,   b => Z = Y → b = true
+  | .imp f g, b => F.pol Y f (!b) ∧ F.pol Y g b
+  | .and f g, b => F.pol Y f b ∧ F.pol Y g b
+  | .or f g,  b => F.pol Y f b ∧ F.pol Y g b
+  | .all Z f, b => Z = Y ∨ F.pol Y f b
+
+theorem F.pol_sub {Y Z A : Nat} (f : F) : ∀ (b : Bool), F.pol Y f b → F.pol Y (f.sub Z A) b := by
+  induction f with
+  | atm _ => intro _ _; trivial
+  | var W =>
+    intro b h
+    by_cases e : W = Z
+    · have e1 : (F.var W).sub Z A = F.atm A := by simp [F.sub, e]
+      rw [e1]; trivial
+    · have e1 : (F.var W).sub Z A = F.var W := by simp [F.sub, e]
+      rw [e1]; exact h
+  | imp f g ihf ihg => intro b h; exact And.intro (ihf (!b) (And.left h)) (ihg b (And.right h))
+  | and f g ihf ihg => intro b h; exact And.intro (ihf b (And.left h)) (ihg b (And.right h))
+  | or f g ihf ihg => intro b h; exact And.intro (ihf b (And.left h)) (ihg b (And.right h))
+  | all W f ih =>
+    intro b h
+    by_cases e : W = Z
+    · have e1 : (F.all W f).sub Z A = F.all W f := by simp [F.sub, e]
+      rw [e1]; exact h
+    · have e1 : (F.all W f).sub Z A = F.all W (f.sub Z A) := by simp [F.sub, e]
+      rw [e1]
+      exact Or.elim h (fun e' => Or.inl e') (fun h' => Or.inr (ih b h'))
+
+theorem F.sub_comm {X Z A B : Nat} (h : X ≠ Z) (f : F) :
+    (f.sub X A).sub Z B = (f.sub Z B).sub X A := by
+  induction f with
+  | atm _ => rfl
+  | var W =>
+    by_cases e1 : W = X
+    · simp [F.sub, e1, h]
+    · by_cases e2 : W = Z
+      · have e3 : ¬ Z = X := fun e => e1 (e2.trans e)
+        simp [F.sub, e2, e3]
+      · simp [F.sub, e1, e2]
+  | imp f g ihf ihg => simp only [F.sub, ihf, ihg]
+  | and f g ihf ihg => simp only [F.sub, ihf, ihg]
+  | or f g ihf ihg => simp only [F.sub, ihf, ihg]
+  | all W f ih =>
+    by_cases e1 : W = X
+    · simp [F.sub, e1, h]
+    · by_cases e2 : W = Z
+      · have e3 : ¬ Z = X := fun e => e1 (e2.trans e)
+        simp [F.sub, e2, e3]
+      · simp [F.sub, e1, e2, ih]
+
+theorem closed_all_inst {Y Z A : Nat} {g : F} (h : (F.all Y (F.all Z g)).closed) :
+    (F.all Y (g.sub Z A)).closed := by
+  intro W k
+  have h2 := F.fr_sub g (And.right k)
+  exact h W (And.intro (And.left k) (And.intro (fun e => h2.2 e.symm) h2.1))
+
+-- enlace: u ⊃ v (b), v ⊃ u (¬b)
+def lnk (b : Bool) (u v : Nat) : F := cond b (.imp (.atm u) (.atm v)) (.imp (.atm v) (.atm u))
+
+theorem lnk_swap (b : Bool) (u v : Nat) : lnk (!b) v u = lnk b u v := by cases b <;> rfl
+
+-- monotonía por polaridad: Y solo b en f, lnk b u v, f[u] ⊢ f[v]
+theorem mono_pol (Y : Nat) (s : Nat) : ∀ (f : F), f.w < s → f.neutral → (F.all Y f).closed →
+    ∀ (b : Bool) (Γ : List F) (u v : Nat), F.pol Y f b → Der Γ (lnk b u v) →
+    Der Γ (f.sub Y u) → Der Γ (f.sub Y v) := by
+  induction s with
+  | zero => intro f hw; exact absurd hw (Nat.not_lt_zero _)
+  | succ s ih =>
+    intro f hw hn hc b Γ u v hp hl hd
+    cases f with
+    | atm _ => exact hd
+    | var Z =>
+      by_cases e : Z = Y
+      · have hb : b = true := hp e
+        subst hb
+        have hl' : Der Γ (F.imp (.atm u) (.atm v)) := hl
+        have e1 : (F.var Z).sub Y u = .atm u := by simp [F.sub, e]
+        have e2 : (F.var Z).sub Y v = .atm v := by simp [F.sub, e]
+        rw [e1] at hd
+        rw [e2]
+        have d := cut (K := .atm u) trivial (closed_atm u) hd (Der.inv_imp hl')
+        exact Der.mono d (fun x hx => by
+          cases List.mem_append.mp hx with
+          | inl h1 => exact h1
+          | inr h1 => exact h1)
+      · have e2 : (F.var Z).sub Y v = (F.var Z).sub Y u := by simp [F.sub, e]
+        rw [e2]
+        exact hd
+    | imp a c =>
+      have hw' : a.w + 2 * c.w + 1 < s + 1 := hw
+      have hca : (F.all Y a).closed := fun W k =>
+        hc W (And.intro (And.left k) (Or.inl (And.right k)))
+      have hcc : (F.all Y c).closed := fun W k =>
+        hc W (And.intro (And.left k) (Or.inr (And.right k)))
+      have hd' : Der Γ (F.imp (a.sub Y u) (c.sub Y u)) := hd
+      show Der Γ (F.imp (a.sub Y v) (c.sub Y v))
+      have h1 : Der (a.sub Y v :: Γ) (a.sub Y u) := by
+        refine ih a (by omega) (And.left hn) hca (!b) _ v u (And.left hp) ?_ ?_
+        · rw [lnk_swap]; exact Der.mono hl (fun x hx => List.mem_cons.mpr (Or.inr hx))
+        · exact identity (K := a.sub Y v) (F.neutral_sub a (And.left hn)) (F.closed_inst hca)
+            (Elab.mem mem0)
+      have h2 := cut (K := a.sub Y u) (F.neutral_sub a (And.left hn)) (F.closed_inst hca) h1
+        (Der.inv_imp hd')
+      have h3 : Der (a.sub Y v :: Γ) (c.sub Y u) := Der.mono h2 (fun x hx => by
+        cases List.mem_append.mp hx with
+        | inl h4 => exact h4
+        | inr h4 => exact List.mem_cons.mpr (Or.inr h4))
+      exact Der.aug (ih c (by omega) (And.right hn) hcc b _ u v (And.right hp)
+        (Der.mono hl (fun x hx => List.mem_cons.mpr (Or.inr hx))) h3)
+    | and a c =>
+      have hw' : a.w + c.w + 1 < s + 1 := hw
+      have hca : (F.all Y a).closed := fun W k =>
+        hc W (And.intro (And.left k) (Or.inl (And.right k)))
+      have hcc : (F.all Y c).closed := fun W k =>
+        hc W (And.intro (And.left k) (Or.inr (And.right k)))
+      have hd' : Der Γ (F.and (a.sub Y u) (c.sub Y u)) := hd
+      show Der Γ (F.and (a.sub Y v) (c.sub Y v))
+      exact Der.and
+        (ih a (by omega) (And.left hn) hca b Γ u v (And.left hp) hl (Der.inv_and hd').1)
+        (ih c (by omega) (And.right hn) hcc b Γ u v (And.right hp) hl (Der.inv_and hd').2)
+    | or _ _ => exact False.elim hn
+    | all Z g =>
+      by_cases e : Z = Y
+      · have e1 : (F.all Z g).sub Y v = (F.all Z g).sub Y u := by simp [F.sub, e]
+        rw [e1]
+        exact hd
+      · have hw' : g.w + 1 < s + 1 := hw
+        have e1 : (F.all Z g).sub Y u = F.all Z (g.sub Y u) := by simp [F.sub, e]
+        have e2 : (F.all Z g).sub Y v = F.all Z (g.sub Y v) := by simp [F.sub, e]
+        rw [e1] at hd
+        rw [e2]
+        have hA := fresh_exists Γ (F.all Z (g.sub Y v))
+        generalize bndL Γ + (F.all Z (g.sub Y v)).bnd = A at hA
+        refine Der.gen hA ?_
+        have d1 := Der.inv_all hd A
+        rw [F.sub_comm (Ne.symm e) g] at d1
+        rw [F.sub_comm (Ne.symm e) g]
+        exact ih (g.sub Z A) (by rw [F.w_sub]; omega) (F.neutral_sub g hn) (closed_all_inst hc)
+          b Γ u v (F.pol_sub g b (Or.resolve_left hp e)) hl d1
+
+-- instancia de ∀Y((P ⊃ g) ⊃ h)
+theorem kp_inst {Y t h : Nat} {P g : F} (hcg : g.closed) :
+    (F.imp (F.imp P g) (F.atm h)).sub Y t = F.imp (F.imp (P.sub Y t) g) (F.atm h) := by
+  show F.imp (F.imp (P.sub Y t) (g.sub Y t)) (F.atm h) = _
+  rw [F.sub_closed (hcg Y)]
+
+theorem kp_closed {Y h : Nat} {P g : F} (hcP : (F.all Y P).closed) (hcg : g.closed) :
+    (F.all Y (F.imp (F.imp P g) (F.atm h))).closed := fun W k =>
+  Or.elim (And.right k)
+    (fun k1 => Or.elim k1 (fun k2 => hcP W (And.intro (And.left k) k2)) (fun k2 => hcg W k2))
+    (fun k1 => k1)
+
+-- Q, K' ∈ Δ y P(t), Δ ⊢ ∀Y P ⟹ Δ ⊢ h
+theorem reenter {Y h t : Nat} {P g : F} (hP : P.neutral) (hg : g.neutral)
+    (hcP : (F.all Y P).closed) (hcg : g.closed) {Δ : List F}
+    (hQ : F.imp (F.all Y P) g ∈ Δ) (hK : F.all Y (F.imp (F.imp P g) (F.atm h)) ∈ Δ)
+    (d : Der (P.sub Y t :: Δ) (F.all Y P)) : Der Δ (F.atm h) := by
+  have e := Elab.inst (P := Δ) t (Elab.mem hK)
+  rw [kp_inst hcg] at e
+  refine Der.back e (Der.aug ?_)
+  have dQ : Der Δ (F.imp (F.all Y P) g) :=
+    identity (K := F.imp (F.all Y P) g) (And.intro hP hg) (closed_imp hcP hcg) (Elab.mem hQ)
+  have d2 := cut (K := F.all Y P) hP hcP d (Der.inv_imp dQ)
+  exact Der.mono d2 (fun x hx => by
+    cases List.mem_append.mp hx with
+    | inl h1 => exact h1
+    | inr h1 => exact List.mem_cons.mpr (Or.inr h1))
+
+-- P(u) ∈ Γ y Γ, y ⊢ u (y fresco) ⟹ Γ ⊢ ∀Y P, con Y solo exigida
+theorem all_of_inst {Y u : Nat} {P : F} (hP : P.neutral) (hcP : (F.all Y P).closed)
+    (hneg : F.pol Y P false) {Γ : List F} (hu : P.sub Y u ∈ Γ)
+    (hlink : ∀ y, Fresh y Γ (F.all Y P) → Der (F.atm y :: Γ) (F.atm u)) :
+    Der Γ (F.all Y P) := by
+  have hA := fresh_exists Γ (F.all Y P)
+  generalize bndL Γ + (F.all Y P).bnd = y at hA
+  refine Der.gen hA ?_
+  exact mono_pol Y (P.w + 1) P (Nat.lt_succ_self _) hP hcP false Γ u y hneg
+    (Der.aug (hlink y hA))
+    (identity (K := P.sub Y u) (F.neutral_sub P hP) (F.closed_inst hcP) (Elab.mem hu))
+
+-- ∀Y((P ⊃ g) ⊃ h) ⊢ (∀Y P ⊃ g) ⊃ h: se instancia en h y se reingresa en el átomo fresco
+theorem reentry {Y h : Nat} {P g : F} (hP : P.neutral) (hg : g.neutral)
+    (hcP : (F.all Y P).closed) (hcg : g.closed) (hneg : F.pol Y P false) :
+    Der [F.all Y (F.imp (F.imp P g) (F.atm h))] (F.imp (F.imp (F.all Y P) g) (F.atm h)) := by
+  apply Der.aug
+  refine reenter (t := h) hP hg hcP hcg mem0 (List.mem_cons.mpr (Or.inr mem0)) ?_
+  refine all_of_inst hP hcP hneg mem0 (fun y _ => ?_)
+  refine reenter (t := y) hP hg hcP hcg
+    (List.mem_cons.mpr (Or.inr (List.mem_cons.mpr (Or.inr mem0))))
+    (List.mem_cons.mpr (Or.inr (List.mem_cons.mpr (Or.inr (List.mem_cons.mpr (Or.inr mem0)))))) ?_
+  refine all_of_inst hP hcP hneg mem0 (fun _ _ => ?_)
+  exact Der.fact (Elab.mem (List.mem_cons.mpr (Or.inr (List.mem_cons.mpr (Or.inr mem0)))))
+
+-- (∀Y P ⊃ g) ⊃ h ⊢ ∀Y((P ⊃ g) ⊃ h)
+theorem prenex_of {Y h : Nat} {P g : F} (hP : P.neutral) (hg : g.neutral)
+    (hcP : (F.all Y P).closed) (hcg : g.closed) :
+    Der [F.imp (F.imp (F.all Y P) g) (F.atm h)] (F.all Y (F.imp (F.imp P g) (F.atm h))) := by
+  have hA := fresh_exists [F.imp (F.imp (F.all Y P) g) (F.atm h)]
+    (F.all Y (F.imp (F.imp P g) (F.atm h)))
+  generalize bndL [F.imp (F.imp (F.all Y P) g) (F.atm h)] +
+    (F.all Y (F.imp (F.imp P g) (F.atm h))).bnd = t at hA
+  refine Der.gen hA ?_
+  rw [kp_inst hcg]
+  apply Der.aug
+  refine Der.back (G := F.imp (F.all Y P) g)
+    (Elab.mem (List.mem_cons.mpr (Or.inr mem0))) (Der.aug ?_)
+  have d1 := Der.inv_all (identity (K := F.all Y P) hP hcP
+    (Elab.mem (P := F.all Y P :: F.imp (P.sub Y t) g :: [F.imp (F.imp (F.all Y P) g) (F.atm h)])
+      mem0)) t
+  have d2 := identity (K := F.imp (P.sub Y t) g) (And.intro (F.neutral_sub P hP) hg)
+    (closed_imp (F.closed_inst hcP) hcg)
+    (Elab.mem (P := F.all Y P :: F.imp (P.sub Y t) g :: [F.imp (F.imp (F.all Y P) g) (F.atm h)])
+      (List.mem_cons.mpr (Or.inr mem0)))
+  have d3 := cut (K := P.sub Y t) (F.neutral_sub P hP) (F.closed_inst hcP) d1 (Der.inv_imp d2)
+  exact Der.mono d3 (fun x hx => by
+    cases List.mem_append.mp hx with
+    | inl h1 => exact h1
+    | inr h1 => exact h1)
+
+-- equivalencia con la forma prenexa
+theorem reentry_ver {Y h : Nat} {P g : F} (hP : P.neutral) (hg : g.neutral)
+    (hcP : (F.all Y P).closed) (hcg : g.closed) (hneg : F.pol Y P false) :
+    Ver [F.imp (F.imp (F.all Y P) g) (F.atm h)] [F.all Y (F.imp (F.imp P g) (F.atm h))] ∧
+    Ver [F.all Y (F.imp (F.imp P g) (F.atm h))] [F.imp (F.imp (F.all Y P) g) (F.atm h)] := by
+  constructor
+  · intro E _ d
+    exact cutL [F.imp (F.imp (F.all Y P) g) (F.atm h)] (fun K hK => by
+      rw [List.mem_singleton.mp hK]
+      exact And.intro (And.intro (And.intro hP hg) trivial)
+        (And.intro (closed_imp (closed_imp hcP hcg) (closed_atm h))
+          (reentry hP hg hcP hcg hneg))) E d
+  · intro E _ d
+    exact cutL [F.all Y (F.imp (F.imp P g) (F.atm h))] (fun K hK => by
+      rw [List.mem_singleton.mp hK]
+      exact And.intro (And.intro (And.intro hP hg) trivial)
+        (And.intro (kp_closed hcP hcg) (prenex_of hP hg hcP hcg))) E d
+
+-- si la forma prenexa es universal, el contenido determina la veracidad
+theorem reentry_cd {Y h : Nat} {P g : F} (hP : P.neutral) (hg : g.neutral)
+    (hcP : (F.all Y P).closed) (hcg : g.closed) (hneg : F.pol Y P false)
+    (hU : (F.all Y (F.imp (F.imp P g) (F.atm h))).pos ∧
+      (F.all Y (F.imp (F.imp P g) (F.atm h))).dec.pi) (C : List F) :
+    (∀ φ, supp [F.imp (F.imp (F.all Y P) g) (F.atm h)] φ → supp C φ) ↔
+      Ver [F.imp (F.imp (F.all Y P) g) (F.atm h)] C := by
+  have hv := reentry_ver (h := h) hP hg hcP hcg hneg
+  have hpi := cont_ver_pi (B := [F.all Y (F.imp (F.imp P g) (F.atm h))]) (fun D hD => by
+    rw [List.mem_singleton.mp hD]
+    exact And.intro (And.intro (And.intro hP hg) trivial) (And.intro (kp_closed hcP hcg) hU)) C
+  constructor
+  · intro hs
+    exact Ver.trans hv.1 (hpi.mp (fun φ k => hs φ (ver_supp hv.2 φ k)))
+  · intro hV φ k
+    exact ver_supp hV φ k
+
+-- ((∀Y(Y ⊃ c)) ⊃ a) ⊃ b
+theorem b1_cd (C : List F) :
+    (∀ φ, supp [F.imp (F.imp (F.all 1 (F.imp (F.var 1) (F.atm 2))) (F.atm 0)) (F.atm 1)] φ →
+      supp C φ) ↔
+      Ver [F.imp (F.imp (F.all 1 (F.imp (F.var 1) (F.atm 2))) (F.atm 0)) (F.atm 1)] C :=
+  reentry_cd (Y := 1) (h := 1) (P := F.imp (F.var 1) (F.atm 2)) (g := F.atm 0)
+    (And.intro trivial trivial) trivial
+    (fun _ k => Or.elim (And.right k) (fun e => And.left k e) (fun e => e))
+    (fun _ k => k)
+    (And.intro (fun _ => rfl) trivial)
+    (And.intro
+      (And.intro Nat.zero_lt_one
+        (And.intro (And.intro (And.intro Nat.zero_lt_one trivial) trivial) trivial))
+      (And.intro (And.intro (And.intro trivial trivial) trivial) trivial))
+    C
+
 end Clausal
